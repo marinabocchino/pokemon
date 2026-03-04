@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Pokemon Team Builder</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; }
+    .panel { max-width: 780px; margin: 0 auto; border: 3px solid #d59b1c; border-radius: 28px; padding: 18px 18px 22px; background: #e6f4fb; }
+    .inner { background: #fff; border-radius: 20px; padding: 18px; }
+    h1 { margin: 0 0 14px; font-size: 22px; text-align: center; }
+    .row { display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; }
+    label { font-weight: 600; }
+    input[type="text"] { padding: 6px 8px; width: 220px; }
+    button { padding: 6px 10px; cursor: pointer; }
+    .center { text-align: center; }
+    .media { display: grid; place-items: center; margin: 14px 0 10px; min-height: 220px; }
+    img { image-rendering: pixelated; }
+    .moves { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; max-width: 520px; margin: 10px auto 14px; }
+    select { width: 100%; padding: 6px; }
+    .status { min-height: 22px; text-align: center; margin-top: 6px; color: #333; }
+    .status.error { color: #b00020; }
+    .status.ok { color: #0b6b0b; }
+
+    .team { margin-top: 18px; border-top: 2px solid #ddd; padding-top: 12px; }
+    table { width: 100%; border-collapse: collapse; }
+    td, th { border: 1px solid #ddd; padding: 10px; vertical-align: top; }
+    th { background: #f6f6f6; text-align: left; }
+    ul { margin: 0; padding-left: 20px; }
+    .small { font-size: 12px; color: #666; }
+    .actions { display:flex; gap:10px; justify-content:center; margin-top: 10px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <div class="panel">
+    <div class="inner">
+      <h1>Pokemon Team Builder</h1>
+
+      <div class="row">
+        <label for="query">Name or ID</label>
+        <input id="query" type="text" placeholder="e.g. 143 or snorlax" />
+        <button id="findBtn" type="button">Find</button>
+      </div>
+
+      <div class="media">
+        <img id="sprite" alt="" style="display:none; max-width:220px;" />
+      </div>
+
+      <div class="center">
+        <audio id="cry" controls style="display:none; width: 420px; max-width: 100%;"></audio>
+        <div id="audioNote" class="small"></div>
+      </div>
+
+      <div class="moves">
+        <select id="move1" disabled></select>
+        <select id="move2" disabled></select>
+        <select id="move3" disabled></select>
+        <select id="move4" disabled></select>
+      </div>
+
+      <div class="center">
+        <button id="addBtn" type="button" disabled>Add to Team</button>
+      </div>
+
+      <div id="status" class="status"></div>
+
+      <div class="team">
+        <div class="row">
+          <h2 style="margin:0; font-size:18px;">Team</h2>
+        </div>
+
+        <div class="actions">
+          <button id="clearTeamBtn" type="button">Clear Team</button>
+        </div>
+
+        <div style="margin-top:10px; overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 120px;">Pokemon</th>
+                <th>Moves</th>
+                <th style="width: 120px;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="teamBody">
+              <!-- rows inserted dynamically -->
+            </tbody>
+          </table>
+        </div>
+
+        <div class="small" style="margin-top:8px;">
+          Tip: caching is enabled (memory + localStorage) to reduce API calls.
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const API_BASE = "https://pokeapi.co/api/v2/pokemon/";
+  const CACHE_PREFIX = "poke_cache_v1_";
+  const TEAM_KEY = "poke_team_v1";
+
+  const memCache = new Map();
+
+  const el = (id) => document.getElementById(id);
+  const queryEl = el("query");
+  const findBtn = el("findBtn");
+  const addBtn = el("addBtn");
+  const spriteEl = el("sprite");
+  const audioEl = el("cry");
+  const audioNoteEl = el("audioNote");
+  const statusEl = el("status");
+  const teamBodyEl = el("teamBody");
+  const clearTeamBtn = el("clearTeamBtn");
+
+  const moveSelects = [el("move1"), el("move2"), el("move3"), el("move4")];
+
+  let currentPokemon = null;
+
+  function setStatus(msg, kind = "") {
+    statusEl.textContent = msg || "";
+    statusEl.className = "status" + (kind ? " " + kind : "");
+  }
+
+  function normalizeQuery(q) {
+    return String(q || "").trim().toLowerCase();
+  }
+
+  function cacheGet(key) {
+    if (memCache.has(key)) return memCache.get(key);
+
+    try {
+      const raw = localStorage.getItem(CACHE_PREFIX + key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      memCache.set(key, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
+  }
+
+  function cacheSet(key, value) {
+    memCache.set(key, value);
+    try {
+      localStorage.setItem(CACHE_PREFIX + key, JSON.stringify(value));
+    } catch {
+    }
+  }
+
+  async function fetchPokemon(q) {
+    const key = normalizeQuery(q);
+    if (!key) throw new Error("Please enter a Pokémon name or ID.");
+
+    const cached = cacheGet(key);
+    if (cached) return { data: cached, fromCache: true };
+
+    const url = API_BASE + encodeURIComponent(key);
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error("Pokémon not found. Try a name (e.g. pikachu) or an ID (1–151).");
+    }
+    const data = await res.json();
+    cacheSet(key, data);
+
+    if (data?.id) cacheSet(String(data.id), data);
+    if (data?.name) cacheSet(String(data.name).toLowerCase(), data);
+
+    return { data, fromCache: false };
+  }
+
+  function resetUIForLoading() {
+    currentPokemon = null;
+    spriteEl.style.display = "none";
+    spriteEl.src = "";
+    spriteEl.alt = "";
+
+    audioEl.style.display = "none";
+    audioEl.removeAttribute("src");
+    audioEl.load();
+    audioNoteEl.textContent = "";
+
+    moveSelects.forEach(s => {
+      s.innerHTML = "";
+      s.disabled = true;
+    });
+
+    addBtn.disabled = true;
+  }
+
+  function fillMoves(moves) {
+    const opts = moves.map(name => {
+      const o = document.createElement("option");
+      o.value = name;
+      o.textContent = name;
+      return o;
+    });
+
+    moveSelects.forEach((sel, idx) => {
+      sel.innerHTML = "";
+
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "-- choose move --";
+      sel.appendChild(ph);
+
+      opts.forEach(o => sel.appendChild(o.cloneNode(true)));
+
+      if (moves.length > 0) {
+        const pick = moves[Math.min(idx, moves.length - 1)];
+        sel.value = pick;
+      }
+
+      sel.disabled = moves.length === 0;
+    });
+  }
+
+  function getCryUrl(pokemonJson) {
+    const cries = pokemonJson?.cries;
+    if (cries?.latest) return cries.latest;
+    if (cries?.legacy) return cries.legacy;
+    return null;
+  }
+
+  function renderPokemon(p) {
+    currentPokemon = p;
+
+    const sprite =
+      p?.sprites?.front_default ||
+      p?.sprites?.other?.["official-artwork"]?.front_default ||
+      "";
+
+    if (sprite) {
+      spriteEl.src = sprite;
+      spriteEl.alt = p.name;
+      spriteEl.style.display = "block";
+    } else {
+      spriteEl.style.display = "none";
+    }
+
+    const cryUrl = getCryUrl(p);
+    if (cryUrl) {
+      audioEl.src = cryUrl;
+      audioEl.style.display = "inline-block";
+      audioNoteEl.textContent = "";
+    } else {
+      audioEl.style.display = "none";
+      audioNoteEl.textContent = "No cry audio available from the API for this Pokémon.";
+    }
+
+    const moves = (p?.moves || [])
+      .map(m => m?.move?.name)
+      .filter(Boolean);
+
+    fillMoves(moves);
+
+    addBtn.disabled = !p || moves.length === 0;
+  }
+
+  function loadTeam() {
+    try {
+      const raw = localStorage.getItem(TEAM_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  function saveTeam(team) {
+    localStorage.setItem(TEAM_KEY, JSON.stringify(team));
+  }
+
+  function renderTeam() {
+    const team = loadTeam();
+    teamBodyEl.innerHTML = "";
+
+    if (team.length === 0) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 3;
+      td.className = "small";
+      td.textContent = "Your team is empty. Search a Pokémon and click “Add to Team”.";
+      tr.appendChild(td);
+      teamBodyEl.appendChild(tr);
+      return;
+    }
+
+    team.forEach((slot, i) => {
+      const tr = document.createElement("tr");
+
+      const tdPoke = document.createElement("td");
+      const img = document.createElement("img");
+      img.src = slot.sprite || "";
+      img.alt = slot.name;
+      img.width = 80;
+      img.style.display = slot.sprite ? "block" : "none";
+
+      const nameDiv = document.createElement("div");
+      nameDiv.style.marginTop = "6px";
+      nameDiv.style.fontWeight = "700";
+      nameDiv.textContent = slot.name;
+
+      tdPoke.appendChild(img);
+      tdPoke.appendChild(nameDiv);
+
+      const tdMoves = document.createElement("td");
+      const ul = document.createElement("ul");
+      slot.moves.forEach(m => {
+        const li = document.createElement("li");
+        li.textContent = m || "(none)";
+        ul.appendChild(li);
+      });
+      tdMoves.appendChild(ul);
+
+      const tdAct = document.createElement("td");
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", () => {
+        const t = loadTeam();
+        t.splice(i, 1);
+        saveTeam(t);
+        renderTeam();
+      });
+      tdAct.appendChild(delBtn);
+
+      tr.appendChild(tdPoke);
+      tr.appendChild(tdMoves);
+      tr.appendChild(tdAct);
+
+      teamBodyEl.appendChild(tr);
+    });
+  }
+
+  async function onFind() {
+    const q = normalizeQuery(queryEl.value);
+    resetUIForLoading();
+    setStatus("Loading...", "");
+
+    try {
+      const { data, fromCache } = await fetchPokemon(q);
+      renderPokemon(data);
+      setStatus(fromCache ? "Loaded (from cache)." : "Loaded (from API).", "ok");
+    } catch (err) {
+      setStatus(err.message || "Something went wrong.", "error");
+    }
+  }
+
+  function onAddToTeam() {
+    if (!currentPokemon) return;
+
+    const chosenMoves = moveSelects.map(s => s.value).filter(v => v !== "");
+    while (chosenMoves.length < 4) chosenMoves.push("(none)");
+
+    const sprite =
+      currentPokemon?.sprites?.front_default ||
+      currentPokemon?.sprites?.other?.["official-artwork"]?.front_default ||
+      "";
+
+    const team = loadTeam();
+
+    if (team.length >= 6) {
+      setStatus("Team is full (6). Remove one to add another.", "error");
+      return;
+    }
+
+    team.push({
+      id: currentPokemon.id,
+      name: currentPokemon.name,
+      sprite,
+      moves: chosenMoves.slice(0, 4),
+    });
+
+    saveTeam(team);
+    renderTeam();
+    setStatus(`Added ${currentPokemon.name} to team.`, "ok");
+  }
+
+  findBtn.addEventListener("click", onFind);
+  queryEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") onFind();
+  });
+
+  addBtn.addEventListener("click", onAddToTeam);
+
+  clearTeamBtn.addEventListener("click", () => {
+    localStorage.removeItem(TEAM_KEY);
+    renderTeam();
+    setStatus("Team cleared.", "ok");
+  });
+
+  renderTeam();
+  setStatus("");
+})();
+</script>
+</body>
+</html>
